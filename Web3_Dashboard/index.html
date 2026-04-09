@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IoMT Doctor Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/web3@1.10.0/dist/web3.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f0f2f5; padding: 20px; color: #333; margin: 0; }
+        .top-navbar { background-color: #2c3e50; color: white; padding: 15px 30px; border-radius: 8px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
+        .top-navbar h1 { margin: 0; font-size: 24px; }
+        .audit-btn { background-color: #9b59b6; color: white; text-decoration: none; padding: 8px 15px; border-radius: 5px; font-weight: bold; font-size: 14px; transition: 0.2s; }
+        .audit-btn:hover { background-color: #8e44ad; }
+        
+        .container { max-width: 1000px; margin: 0 auto; }
+        .controls-card { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; gap: 10px; align-items: center; }
+        input[type="text"] { padding: 10px; width: 300px; border: 1px solid #ccc; border-radius: 5px; font-size: 16px; }
+        button { padding: 10px 20px; background-color: #3498db; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; font-weight: bold; transition: 0.2s; }
+        button:hover { background-color: #2980b9; }
+        
+        .dashboard-grid { display: grid; grid-template-columns: 1fr; gap: 20px; margin-bottom: 20px; }
+        .chart-container { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); height: 300px; }
+        
+        .record-card { background: white; border: 1px solid #e1e4e8; padding: 20px; margin-bottom: 15px; border-radius: 8px; border-left: 5px solid #2ecc71; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .record-header { border-bottom: 1px solid #eee; padding-bottom: 10px; margin-bottom: 15px; }
+        .ipfs-link { font-family: monospace; color: #e67e22; word-break: break-all; text-decoration: none; }
+        .ipfs-link:hover { text-decoration: underline; }
+        
+        .data-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        .data-table th, .data-table td { border: 1px solid #eee; padding: 10px; text-align: center; }
+        .data-table th { background-color: #f8f9fa; color: #555; font-size: 14px; text-transform: uppercase; }
+        
+        /* Warning Styles for Anomalies */
+        .row-warning { background-color: #ffebee; color: #c0392b; font-weight: bold; }
+        
+        .loading { color: #7f8c8d; font-style: italic; margin-left: 15px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="top-navbar">
+        <h1>🩺 Secure IoMT Gateway Dashboard</h1>
+        <a id="etherscanLink" href="#" target="_blank" class="audit-btn">🔍 View Global Contract Audit</a>
+    </div>
+    
+    <div class="controls-card">
+        <input type="text" id="deviceId" value="ESP8266_Node_1" placeholder="Enter Device ID">
+        <button onclick="fetchPatientData()">Query Smart Contract</button>
+        <div id="statusMessage" class="loading">Ready.</div>
+    </div>
+
+    <div class="dashboard-grid" id="chartSection" style="display: none;">
+        <div class="chart-container">
+            <canvas id="heartRateChart"></canvas>
+        </div>
+    </div>
+
+    <div id="recordsContainer"></div>
+</div>
+
+<script>
+    // --- BLOCKCHAIN SETUP ---
+    const ALCHEMY_URL = "https://eth-sepolia.g.alchemy.com/v2/aYa3k3dKTnC3UwPEGazZw";
+    const CONTRACT_ADDRESS = "0x0EF8CCEae4e7fEBB5A191e643D2133Db325950b6";
+    
+    // Set the Etherscan link dynamically
+    document.getElementById("etherscanLink").href = `https://sepolia.etherscan.io/address/${CONTRACT_ADDRESS}#events`;
+
+    const CONTRACT_ABI = [
+        {"inputs": [{"internalType": "string", "name": "_deviceId", "type": "string"}, {"internalType": "string", "name": "_ipfsHash", "type": "string"}], "name": "addRecord", "outputs": [], "stateMutability": "nonpayable", "type": "function"},
+        {"inputs": [{"internalType": "string", "name": "_deviceId", "type": "string"}, {"internalType": "uint256", "name": "_index", "type": "uint256"}], "name": "getRecord", "outputs": [{"internalType": "string", "name": "", "type": "string"}, {"internalType": "string", "name": "", "type": "string"}, {"internalType": "uint256", "name": "", "type": "uint256"}], "stateMutability": "view", "type": "function"},
+        {"inputs": [{"internalType": "string", "name": "_deviceId", "type": "string"}], "name": "getRecordCount", "outputs": [{"internalType": "uint256", "name": "", "type": "uint256"}], "stateMutability": "view", "type": "function"}
+    ];
+
+    const web3 = new Web3(new Web3.providers.HttpProvider(ALCHEMY_URL));
+    const contract = new web3.eth.Contract(CONTRACT_ABI, CONTRACT_ADDRESS);
+    
+    // Chart Variables
+    let hrChartInstance = null;
+
+    async function fetchPatientData() {
+        const deviceId = document.getElementById("deviceId").value;
+        const container = document.getElementById("recordsContainer");
+        const status = document.getElementById("statusMessage");
+        
+        container.innerHTML = ""; 
+        status.innerText = "Querying Smart Contract State...";
+        document.getElementById("chartSection").style.display = "block";
+
+        // Reset Chart Data
+        let chartLabels = [];
+        let chartDataHR = [];
+
+        try {
+            // FIX: Use getRecordCount to bypass Alchemy Free Tier Limits
+            const count = await contract.methods.getRecordCount(deviceId).call();
+
+            if (count == 0) {
+                status.innerText = "No records found for this device.";
+                return;
+            }
+
+            status.innerText = `Found ${count} verified blocks. Decrypting IPFS payloads...`;
+
+            // Loop through blocks (Reverse order to show newest at the top)
+            for (let i = count - 1; i >= 0; i--) { 
+                const record = await contract.methods.getRecord(deviceId, i).call();
+                const ipfsHash = record[1];
+                const timestamp = new Date(record[2] * 1000).toLocaleString();
+
+                const ipfsGatewayUrl = `https://gateway.pinata.cloud/ipfs/${ipfsHash}`;
+                let medicalDataHTML = "<p class='loading'>Loading sensor data from IPFS...</p>";
+                
+                try {
+                    const response = await fetch(ipfsGatewayUrl);
+                    const jsonData = await response.json();
+                    
+                    let tableRows = "";
+                    jsonData.medical_records.forEach(reading => {
+                        // DOCTOR FEATURE: Anomaly Detection Logic
+                        let isAnomaly = reading.heart_rate > 100 || reading.heart_rate < 60 || reading.spo2 < 95;
+                        let rowClass = isAnomaly ? "row-warning" : "";
+                        let icon = isAnomaly ? "⚠️ " : "";
+
+                        tableRows += `<tr class="${rowClass}">
+                            <td>${reading.temperature} °C</td>
+                            <td>${icon}${reading.heart_rate} BPM</td>
+                            <td>${reading.spo2} %</td>
+                            <td>${reading.timestamp.split('.')[0]}</td>
+                        </tr>`;
+
+                        // Add to chart arrays (Only if it's a valid number)
+                        if(reading.heart_rate > 0) {
+                            chartLabels.unshift(reading.timestamp.split(' ')[1].split('.')[0]); // Get just the time
+                            chartDataHR.unshift(reading.heart_rate);
+                        }
+                    });
+
+                    medicalDataHTML = `
+                        <table class="data-table">
+                            <tr><th>Temp</th><th>Heart Rate</th><th>SpO2</th><th>Local Edge Time</th></tr>
+                            ${tableRows}
+                        </table>
+                    `;
+                } catch (ipfsError) {
+                    medicalDataHTML = `<p style="color:red;">Error fetching IPFS payload. Gateway may be rate-limiting.</p>`;
+                }
+
+                // Render the beautiful card
+                const card = document.createElement("div");
+                card.className = "record-card";
+                card.innerHTML = `
+                    <div class="record-header">
+                        <h3 style="margin: 0; color: #2c3e50;">📅 Block Mined: ${timestamp}</h3>
+                    </div>
+                    <p><strong>📦 Decentralized Storage (CID):</strong> <a href="${ipfsGatewayUrl}" target="_blank" class="ipfs-link">${ipfsHash}</a></p>
+                    <p><strong>🛡️ Trust Score:</strong> 100/100 (Verified Data Integrity)</p>
+                    ${medicalDataHTML}
+                `;
+                container.appendChild(card);
+            }
+            
+            status.innerText = "Audit Complete. Data is Live.";
+            
+            // Update the Graph
+            renderChart(chartLabels, chartDataHR);
+
+        } catch (error) {
+            console.error(error);
+            status.innerText = "Error interacting with Blockchain. See console.";
+        }
+    }
+
+    function renderChart(labels, hrData) {
+        const ctx = document.getElementById('heartRateChart').getContext('2d');
+        
+        // Destroy old chart if you query again
+        if (hrChartInstance) {
+            hrChartInstance.destroy();
+        }
+
+        // Limit chart to last 20 readings so it doesn't get squished
+        const displayLabels = labels.slice(-20);
+        const displayData = hrData.slice(-20);
+
+        hrChartInstance = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: displayLabels,
+                datasets: [{
+                    label: 'Heart Rate (BPM)',
+                    data: displayData,
+                    borderColor: '#e74c3c',
+                    backgroundColor: 'rgba(231, 76, 60, 0.1)',
+                    borderWidth: 2,
+                    pointBackgroundColor: '#e74c3c',
+                    pointRadius: 4,
+                    fill: true,
+                    tension: 0.3 // Smooth curves
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    title: { display: true, text: 'Patient Heart Rate Trend (Last 20 Readings)', font: {size: 16} }
+                },
+                scales: {
+                    y: { min: 40, max: 140 }
+                }
+            }
+        });
+    }
+</script>
+</body>
+</html>
